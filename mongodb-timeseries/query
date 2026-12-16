@@ -1,0 +1,38 @@
+#!/bin/bash
+# Reads a MongoDB aggregation pipeline (Extended JSON, single line) from
+# stdin and runs it against the timeseries collection.
+# Stdout: query result (as printed by mongosh).
+# Stderr: query runtime in fractional seconds on the last line.
+# Exit non-zero on error.
+set -e
+
+. ./common.sh
+
+pipeline=$(cat)
+
+# mongosh routes console.error() through its own log formatter rather than to
+# process.stderr, so a time printed from inside the script never reaches the
+# driver's stderr parser. Time the invocation from bash instead.
+t1=$(date +%s.%N)
+PIPELINE_JSON="$pipeline" COLL="$MONGO_COLL" mongosh --quiet "$MONGO_URI" --eval '
+const coll = process.env.COLL;
+// relaxed:false is load-bearing. In relaxed mode EJSON.parse turns a
+// $numberLong into a JS double, so the three 64-bit ID literals in the
+// queries (Q20 UserID, Q41 RefererHash, Q42 URLHash) round past 2^53 and
+// match nothing: 435090932899640449 would be looked up as ...450.
+const pipeline = EJSON.parse(process.env.PIPELINE_JSON, {relaxed: false});
+// Q10 self-joins the collection under test. The pipeline file names "hits";
+// rebind it when running against a differently-named collection, otherwise
+// the lookup would silently read some other collection (or none).
+for (const stage of pipeline) {
+    if (stage.$lookup && stage.$lookup.from === "hits") stage.$lookup.from = coll;
+}
+const result = db.getCollection(coll).aggregate(pipeline, {allowDiskUse: true}).toArray();
+// Canonical on the way out too, for the same 2^53 reason: relaxed would
+// print a matched UserID of 435090932899640449 as ...450. The driver only
+// reads the timing from stderr, but a result dump you cannot trust is worse
+// than a verbose one.
+print(EJSON.stringify(result, null, 0, {relaxed: false}));
+'
+t2=$(date +%s.%N)
+awk -v a="$t1" -v b="$t2" 'BEGIN { printf "%.6f\n", b - a }' >&2

@@ -1,0 +1,59 @@
+#!/bin/bash
+set -e
+
+. ./common.sh
+
+assert_not_foreign
+
+# Already up and ours? Nothing to do — the driver calls ./start on every cold
+# cycle and an idempotent start keeps that cheap.
+if [ "$(running_dbpath)" = "$MONGO_DBPATH" ]; then
+    exit 0
+fi
+
+MONGOD=$(resolve_mongod)
+mkdir -p "$MONGO_DBPATH" "$(dirname "$MONGO_LOGPATH")"
+
+args=(--dbpath "$MONGO_DBPATH" --port "$MONGO_PORT"
+      --logpath "$MONGO_LOGPATH" --logappend --fork --bind_ip 127.0.0.1)
+
+if [ -n "${MONGO_WIREDTIGER_CACHE_GB:-}" ]; then
+    args+=(--wiredTigerCacheSizeGB "$MONGO_WIREDTIGER_CACHE_GB")
+fi
+
+"$MONGOD" "${args[@]}" >/dev/null
+
+# --fork already waits for the server to be listening, but the driver's cold
+# cycle is unforgiving about a half-open server, so confirm it answers.
+ok=0
+for _ in $(seq 1 180); do
+    if mongosh --quiet "$MONGO_URI" --eval "db.runCommand('ping').ok" >/dev/null 2>&1; then
+        ok=1
+        break
+    fi
+    sleep 1
+done
+
+if [ "$ok" != 1 ]; then
+    echo "mongod did not become reachable on 127.0.0.1:$MONGO_PORT after 180 s" >&2
+    echo "---mongod log tail---" >&2
+    tail -60 "$MONGO_LOGPATH" >&2 || true
+    exit 1
+fi
+
+# Optional runtime setParameters, comma-separated k=v, values parsed as JSON:
+#
+#   MONGOD_SET_PARAMETERS='internalQueryPlannerGenerateCoveredWholeIndexScans=true'
+#
+# Applied on every start because runtime parameters reset with the process,
+# and the driver restarts mongod before each cold query.
+if [ -n "${MONGOD_SET_PARAMETERS:-}" ]; then
+    MONGOD_SET_PARAMETERS="$MONGOD_SET_PARAMETERS" mongosh --quiet "$MONGO_URI" --eval '
+    for (const pair of process.env.MONGOD_SET_PARAMETERS.split(",")) {
+        const i = pair.indexOf("=");
+        const name = pair.slice(0, i).trim();
+        const res = db.adminCommand({setParameter: 1, [name]: JSON.parse(pair.slice(i + 1).trim())});
+        if (!res.ok) { print("failed to set " + name + ": " + res.errmsg); quit(1); }
+        print("setParameter " + name + " = " + pair.slice(i + 1).trim());
+    }' >&2
+fi

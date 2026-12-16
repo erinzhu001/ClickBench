@@ -1,0 +1,6 @@
+#!/bin/bash
+set -e
+
+. ./common.sh
+
+du -bcs "$MONGO_DBPATH" | grep total | awk '{print $1}'

@@ -1,0 +1,4 @@
+data/
+*.log
+hits.tsv
+hits.tsv.gz

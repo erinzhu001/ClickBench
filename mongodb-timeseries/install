@@ -1,0 +1,38 @@
+#!/bin/bash
+# Prepare the client tooling and verify the local server build.
+#
+# Unlike ../mongodb/install, this does NOT install a packaged mongod: the
+# whole point of this variant is to benchmark an engineer's own build. Only
+# the client tools (mongosh, mongoimport) come from packages, and only if
+# they are missing.
+set -e
+
+. ./common.sh
+
+MONGOD=$(resolve_mongod)
+
+if ! command -v mongosh >/dev/null 2>&1 || ! command -v mongoimport >/dev/null 2>&1; then
+    # https://www.mongodb.com/docs/manual/tutorial/install-mongodb-on-ubuntu/
+    sudo apt-get update -y
+    sudo apt-get install -y gnupg curl
+
+    curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc |
+        sudo gpg -o /usr/share/keyrings/mongodb-server-8.0.gpg --dearmor
+
+    echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/8.0 multiverse" |
+        sudo tee /etc/apt/sources.list.d/mongodb-org-8.0.list
+
+    sudo apt-get update -y
+    # Client tools only — mongodb-org would drag in a packaged server and a
+    # systemd unit that would fight with the build under test.
+    sudo apt-get install -y mongodb-mongosh mongodb-database-tools
+fi
+
+# Record exactly which binaries this run measures. The build identity is the
+# first thing anyone comparing two runs will want.
+echo "mongod:      $MONGOD"
+"$MONGOD" --version | head -3
+echo "mongosh:     $(command -v mongosh) $(mongosh --version)"
+echo "mongoimport: $(command -v mongoimport) $(mongoimport --version | head -1)"
+echo "dbpath:      $MONGO_DBPATH"
+echo "port:        $MONGO_PORT"

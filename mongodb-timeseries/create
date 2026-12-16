@@ -1,0 +1,50 @@
+#!/bin/bash
+# Create the timeseries collection.
+#
+# NO secondary indexes are created here, by design. A timeseries collection
+# gets exactly one index automatically — {CounterID: 1, EventTime: 1}, the
+# metaField/timeField pair — and that is the only index this benchmark runs
+# with. ../mongodb/load creates 15 hand-picked secondary indexes; this
+# variant deliberately does not, so the numbers show what the storage format
+# does on its own.
+#
+# Values come through the environment rather than string interpolation so
+# the JS below stays quotable as a single-quoted --eval. (--eval rather than
+# a heredoc because mongosh echoes a REPL prompt for every line fed on
+# stdin, which would litter the benchmark log.)
+set -e
+
+. ./common.sh
+
+export MONGO_COLL TS_TIME_FIELD TS_META_FIELD TS_BUCKET_SPAN_SECONDS
+
+exists=$(mongosh --quiet "$MONGO_URI" --eval \
+    'db.getCollectionInfos({name: process.env.MONGO_COLL}).length')
+
+if [ "$exists" != 0 ]; then
+    if [ "${FORCE_RECREATE:-0}" != 1 ]; then
+        echo "Collection '$MONGO_COLL' already exists in '$MONGO_DB'." >&2
+        echo "Set FORCE_RECREATE=1 to drop and recreate it (this deletes the data)." >&2
+        exit 1
+    fi
+    mongosh --quiet "$MONGO_URI" --eval \
+        'db.getCollection(process.env.MONGO_COLL).drop()' >/dev/null
+fi
+
+mongosh --quiet "$MONGO_URI" --eval '
+const name = process.env.MONGO_COLL;
+const span = Number(process.env.TS_BUCKET_SPAN_SECONDS);
+db.createCollection(name, {
+    timeseries: {
+        timeField: process.env.TS_TIME_FIELD,
+        metaField: process.env.TS_META_FIELD,
+        bucketMaxSpanSeconds: span,
+        bucketRoundingSeconds: span
+    }
+});
+print("created timeseries collection " + name +
+      " (timeField=" + process.env.TS_TIME_FIELD +
+      ", metaField=" + process.env.TS_META_FIELD +
+      ", bucket span=" + span + "s)");
+print("indexes: " + db.getCollection(name).getIndexes().map(i => i.name).join(", "));
+'

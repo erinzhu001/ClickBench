@@ -1,0 +1,6 @@
+#!/bin/bash
+set -e
+
+. ./common.sh
+
+mongosh --quiet "$MONGO_URI" --eval "db.runCommand('ping').ok" >/dev/null

@@ -1,68 +1,51 @@
 #!/bin/bash
 # Create the timeseries collection and import hits.tsv into it.
 #
-# Source data, in priority order:
-#   $HITS_TSV_GZ   a gzipped TSV, streamed without ever being written out
-#   ./hits.tsv.gz  likewise
-#   ./hits.tsv     what lib/download-hits-tsv leaves behind
-#
-# Streaming from the .gz matters: the uncompressed TSV is ~70 GB, which on
-# most machines is larger than the free space on the filesystem holding it.
-set -e
+# Source data: ./hits.tsv, which lib/download-hits-tsv leaves behind.
+set -eo pipefail
 
 . ./common.sh
 
-./create
+if [ ! -f hits.tsv ]; then
+    echo "no hits.tsv to load (lib/download-hits-tsv creates it)" >&2
+    exit 1
+fi
 
-LOAD_JOBS="${LOAD_JOBS:-8}"
+export MONGO_COLL
+./create
 
 import=(mongoimport
         --uri "$MONGO_URI"
         --collection "$MONGO_COLL"
         --type tsv
         --fieldFile create.txt
-        --columnsHaveTypes
-        --numInsertionWorkers "$LOAD_JOBS")
+        --columnsHaveTypes)
 
-if [ -n "${HITS_TSV_GZ:-}" ] && [ -f "$HITS_TSV_GZ" ]; then
-    echo "loading from $HITS_TSV_GZ"
-    zcat "$HITS_TSV_GZ" | "${import[@]}"
-elif [ -f hits.tsv.gz ]; then
-    echo "loading from hits.tsv.gz"
-    zcat hits.tsv.gz | "${import[@]}"
-elif [ -f hits.tsv ]; then
-    echo "loading from hits.tsv"
-    "${import[@]}" --file hits.tsv
-    rm -f hits.tsv
-else
-    echo "no hits.tsv.gz or hits.tsv to load (set HITS_TSV_GZ to point at one)" >&2
+echo "loading from hits.tsv"
+log=$(mktemp)
+"${import[@]}" --file hits.tsv 2>&1 | tee "$log"
+
+# Verify from mongoimport's own summary line instead of counting the
+# collection: ./load is inside the timed window, and a count over a timeseries
+# collection has to unpack its buckets. hits.tsv is 99,997,497 rows, not the
+# 100,000,000 the dataset is nicknamed after.
+summary=$(grep 'imported successfully' "$log" | tail -1)
+rm -f "$log"
+imported=$(sed -n 's/.*[^0-9]\([0-9]*\) document(s) imported successfully.*/\1/p' <<<"$summary")
+failed=$(sed -n 's/.* \([0-9]*\) document(s) failed to import.*/\1/p' <<<"$summary")
+if [ "$imported" != 99997497 ] || [ "$failed" != 0 ]; then
+    echo "import incomplete: imported=${imported:-?} (expected 99997497), failed=${failed:-?}" >&2
     exit 1
 fi
 
-sync
-
-# The dataset is 99,997,497 rows — it is universally called 100M, and a
-# completeness check written against 100,000,000 can never pass. Set
-# EXPECTED_ROWS=0 to skip the check when loading a slice.
-export MONGO_COLL
-
-if [ "$EXPECTED_ROWS" != 0 ]; then
-    rows=$(mongosh --quiet "$MONGO_URI" --eval \
-        'db.getCollection(process.env.MONGO_COLL).countDocuments({})')
-    echo "imported $rows rows (expected $EXPECTED_ROWS)"
-    if [ "$rows" != "$EXPECTED_ROWS" ]; then
-        echo "row count mismatch — the import did not complete" >&2
-        exit 1
-    fi
+# The only index must be the one a timeseries collection creates itself.
+indexes=$(mongosh --quiet "$MONGO_URI" --eval \
+    'print(db.getCollection(process.env.MONGO_COLL).getIndexes().map(i => i.name).join(","))')
+if [ "$indexes" != "CounterID_1_EventTime_1" ]; then
+    echo "unexpected indexes: $indexes (expected only CounterID_1_EventTime_1)" >&2
+    exit 1
 fi
 
-# Report what the collection actually looks like: how the rows packed into
-# buckets, and the one index that exists.
-mongosh --quiet "$MONGO_URI" --eval '
-const name = process.env.MONGO_COLL;
-const s = db.runCommand({collStats: name});
-print("buckets:         " + s.timeseries.bucketCount);
-print("storage bytes:   " + s.storageSize);
-print("index bytes:     " + s.totalIndexSize);
-print("indexes:         " + db.getCollection(name).getIndexes().map(i => i.name).join(", "));
-'
+rm -f hits.tsv
+
+sync

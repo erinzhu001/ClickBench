@@ -29,8 +29,10 @@ tmux
 
 `benchmark.sh` downloads `hits.tsv` (~70 GB uncompressed), runs `./install`,
 `./start`, `./load`, then every query in `queries.sql` three times each, cold
-and warm. Ingestion time and data size land in `log.txt`; timings land in
-`result.json`.
+and warm. The log holds the load time, data size, the 43 per-query timing
+lines, and the startup and concurrent-QPS figures; the per-try timings are also
+written to `result.csv`. Turn the log into a results file with
+`./make-result ~/log.txt` (see `RUNNING.md`).
 
 Running the steps by hand, which is what you want while iterating:
 
@@ -38,24 +40,13 @@ Running the steps by hand, which is what you want while iterating:
 ./install            # locate mongod/mongosh/mongoimport, print their versions
 ./start              # launch mongod on ./data
 ./create             # create the timeseries collection (no secondary indexes)
-./load               # import hits.tsv, verify the row count, print bucket stats
+./load               # create the collection and import hits.tsv
 sed -n '37p' queries.sql | ./query     # run one query (Q37); timing on stderr
 ./stop
 ```
 
 `./load` calls `./create` itself, so you only run `./create` separately when
 you want to inspect or recreate the empty collection.
-
-### Loading from a gzipped TSV
-
-The uncompressed TSV is ~70 GB and usually will not fit next to everything
-else. `./load` streams from a `.gz` without ever materializing it:
-
-```bash
-HITS_TSV_GZ=/var/tmp/hits.tsv.gz ./load
-```
-
-It looks for `$HITS_TSV_GZ`, then `./hits.tsv.gz`, then `./hits.tsv`.
 
 ## Configuration
 
@@ -68,31 +59,8 @@ a self-contained run inside this directory.
 | `MONGO_PORT` | `27017` | port mongod listens on |
 | `MONGO_DBPATH` | `./data` | `--dbpath`; this is where the ~25 GB of data lands |
 | `MONGO_LOGPATH` | `./mongod.log` | `--logpath` |
-| `MONGO_DB` | `test` | database name |
-| `MONGO_COLL` | `hits` | collection name |
 | `MONGO_WIREDTIGER_CACHE_GB` | mongod's default (half of RAM, less 1 GB) | `--wiredTigerCacheSizeGB` |
-| `MONGOD_SET_PARAMETERS` | unset | comma-separated `name=value` runtime setParameters, re-applied on every start |
-| `LOAD_JOBS` | `8` | `mongoimport --numInsertionWorkers` |
-| `HITS_TSV_GZ` | unset | gzipped TSV to stream from |
-| `EXPECTED_ROWS` | `99997497` | post-load row count check; `0` disables it |
 | `FORCE_RECREATE` | `0` | let `./create` drop an existing collection |
-| `ALLOW_FOREIGN_MONGOD` | `0` | let `./start`/`./stop` drive a mongod this directory does not own |
-
-### Driving a mongod that is already running
-
-The default port is mongod's default, so `./start` and `./stop` first check
-that whatever is listening on `MONGO_PORT` has *this* directory's dbpath, and
-refuse otherwise — nobody wants a benchmark script shutting down a server
-somebody else is using. To point the harness at an existing instance and an
-already-loaded collection:
-
-```bash
-export ALLOW_FOREIGN_MONGOD=1 MONGO_PORT=27017 MONGO_COLL=my_existing_hits
-./check && sed -n '37p' queries.sql | ./query
-```
-
-`./query` rebinds Q10's `$lookup.from` to `$MONGO_COLL`, so the self-join
-reads the collection under test rather than whatever is named `hits`.
 
 ## The collection
 
@@ -135,7 +103,6 @@ storage for this data.
   is in canonical Extended JSON.
 - **The planner is left at its defaults.** `../mongodb/start` enables
   `internalQueryPlannerGenerateCoveredWholeIndexScans`; this directory does
-  not, so the numbers describe an out-of-the-box server. Use
-  `MONGOD_SET_PARAMETERS` to A/B it.
+  not, so the numbers describe an out-of-the-box server.
 - `queries.sql` holds one aggregation pipeline per line in Extended JSON, in
   the same order as the SQL in `../clickhouse/queries.sql`.

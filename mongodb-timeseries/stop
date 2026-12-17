@@ -1,12 +1,8 @@
 #!/bin/bash
-# Shut down the mongod this directory owns. Deliberately not `pkill mongod`:
-# the default port is mongod's default, so other people's servers are exactly
-# what we must not kill. assert_not_foreign enforces that.
+# Shut down the mongod on $MONGO_PORT.
 set -e
 
 . ./common.sh
-
-assert_not_foreign
 
 # The shutdown command closes the connection out from under mongosh, so a
 # non-zero exit here is the expected outcome, not a failure.

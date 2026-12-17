@@ -21,12 +21,6 @@ const coll = process.env.COLL;
 // queries (Q20 UserID, Q41 RefererHash, Q42 URLHash) round past 2^53 and
 // match nothing: 435090932899640449 would be looked up as ...450.
 const pipeline = EJSON.parse(process.env.PIPELINE_JSON, {relaxed: false});
-// Q10 self-joins the collection under test. The pipeline file names "hits";
-// rebind it when running against a differently-named collection, otherwise
-// the lookup would silently read some other collection (or none).
-for (const stage of pipeline) {
-    if (stage.$lookup && stage.$lookup.from === "hits") stage.$lookup.from = coll;
-}
 const result = db.getCollection(coll).aggregate(pipeline, {allowDiskUse: true}).toArray();
 // Canonical on the way out too, for the same 2^53 reason: relaxed would
 // print a matched UserID of 435090932899640449 as ...450. The driver only

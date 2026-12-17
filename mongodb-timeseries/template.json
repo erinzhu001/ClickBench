@@ -1,0 +1,13 @@
+{
+  "system": "MongoDB (timeseries)",
+  "proprietary": "no",
+  "hardware": "cpu",
+  "tuned": "no",
+  "category": "enthusiast",
+  "tags": [
+    "C++",
+    "document",
+    "column-oriented",
+    "time-series"
+  ]
+}
